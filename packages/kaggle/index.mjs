@@ -1,4 +1,4 @@
-﻿/**
+/**
  * magpie-kaggle — your Kaggle account's free AI model credits as a magpie / OpenCode provider.
  *
  * Kaggle gives every verified account $10/day + $100/month of free model
