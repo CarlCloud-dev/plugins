@@ -285,7 +285,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
               } catch (e) {
                 return { type: "failed", error: "登录后打开 Gemini 失败：" + String(e?.message ?? e) }
               }
-              if (!t?.at) return { type: "failed", error: "Gemini 没有把这个窗口当成已登录，请再试一次。" }
+              if (!t?.at && !t?.email) return { type: "failed", error: "Gemini 没有把这个窗口当成已登录，请再试一次。" }
               const who = t.email || "Google 账号"
               return { type: "success", access: JSON.stringify({ cookies }), refresh: profile, expires: 0, accountId: who, name: who }
             },
@@ -347,8 +347,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
           }
         },
       }),
-      // Gemini's web app exposes no supported quota API here; the account
-      // card still verifies whether the stored sign-in is alive.
+      // usage verifies the sign-in and reads the web app's own plan/quota RPC.
       usage: async (getAuth) => {
         const auth = await getAuth()
         if (!auth) return { error: "未配置 Gemini 网页版 Plus 登录。", signIn: "expired", windows: [] }
