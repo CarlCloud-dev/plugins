@@ -124,6 +124,14 @@ function accountOf(auth) {
   return { token, label: md || label }
 }
 
+
+/** Kaggle refuses unverified accounts with a 403 naming phone/identity
+ *  verification — that is an account-eligibility problem, not a bad token. */
+function verificationRequired(e) {
+  return e?.status === 403 && /verification/i.test(String(e?.body ?? ''))
+}
+const VERIFY_HINT = '该 Kaggle 账号需先完成手机/身份验证（kaggle.com/settings）才能使用 Model Proxy / this account needs phone verification on kaggle.com first'
+
 // ---- quota cache (for rest-time hints) --------------------------------------
 
 const quotaCache = new Map() // token -> { at, data }
@@ -139,13 +147,23 @@ async function cachedQuota(token, fetchImpl, maxAgeMs = 10 * 60 * 1000) {
 /** "resets in 3h 32m" from the nearest future refill, for magpie's rest parser. */
 function resetHint(quota) {
   const list = Array.isArray(quota) ? quota : quota?.quotaBalances ?? []
-  let nearest = 0
+  const now = Date.now()
+  const future = []
+  const exhausted = []
   for (const q of list) {
     const t = new Date(q.refillTime ?? q.refill_time ?? 0).getTime()
-    if (t > Date.now() && (!nearest || t < nearest)) nearest = t
+    if (t <= now) continue
+    future.push(t)
+    const total = Number(q.totalQuotaAllowed ?? q.total_quota_allowed) || 0
+    const used = Number(q.quotaUsed ?? q.quota_used) || 0
+    if (total > 0 && used >= total * 0.98) exhausted.push(t)
   }
-  if (!nearest) return ''
-  const mins = Math.max(1, Math.round((nearest - Date.now()) / 60000))
+  // The binding constraint is the latest refill among exhausted windows:
+  // a monthly pool that is empty keeps the account dead past every daily
+  // reset. Nothing exhausted (a single big request overflowed) -> nearest refill.
+  const t = exhausted.length ? Math.max(...exhausted) : future.length ? Math.min(...future) : 0
+  if (!t) return ''
+  const mins = Math.max(1, Math.round((t - now) / 60000))
   const h = Math.floor(mins / 60)
   return h > 0 ? `resets in ${h}h ${mins % 60}m` : `resets in ${mins}m`
 }
@@ -263,8 +281,10 @@ async function fetchQuota(kgat, fetchImpl) {
     headers: { authorization: `Bearer ${kgat}` },
   })
   if (!resp.ok) {
+    const text = await resp.text().catch(() => '')
     const err = new Error(`quota ${resp.status}`)
     err.status = resp.status
+    err.body = text.slice(0, 300)
     throw err
   }
   return resp.json()
@@ -349,8 +369,9 @@ export const KagglePlugin = async (_input, options) => {
             try {
               await fetchQuota(token, opts.fetchImpl || fetch)
             } catch (e) {
+              if (verificationRequired(e)) return { type: 'failed', error: VERIFY_HINT }
               if (e?.status === 401 || e?.status === 403) {
-                return { type: 'failed', error: 'token 被 Kaggle 拒绝（401）——需要 settings → API Tokens 创建的 KGAT 格式 token，legacy kaggle.json 的 key 不可用 / rejected, a KGAT token is required' }
+                return { type: 'failed', error: 'token 被 Kaggle 拒绝（' + e.status + '）——需要 settings → API Tokens 创建的 KGAT 格式 token，legacy kaggle.json 的 key 不可用 / rejected, a KGAT token is required' }
               }
               // network or service errors don't block sign-in
             }
@@ -377,6 +398,7 @@ export const KagglePlugin = async (_input, options) => {
           const quota = await fetchQuota(token, opts.fetchImpl || fetch)
           return usageFromQuota(quota, label ? { user: label } : {})
         } catch (e) {
+          if (verificationRequired(e)) return { error: VERIFY_HINT }
           return { error: `Kaggle 额度查询失败：${e?.message ?? e}` }
         }
       },
@@ -394,4 +416,4 @@ export const KagglePlugin = async (_input, options) => {
   }
 }
 
-export const _internal = { makeFetch, proxySession, usageFromQuota, parseKey, accountOf, resetHint, MODELS, PROVIDER, BASE }
+export const _internal = { makeFetch, proxySession, usageFromQuota, parseKey, accountOf, resetHint, verificationRequired, MODELS, PROVIDER, BASE }
